@@ -9,7 +9,7 @@
     {
       "name": "building-reactive-artifacts",
       "description": "Helps the agent build Claude artifacts, web pages hosted on claude.ai, that save viewers' choices and comments, pass their button presses to the agent, and show its response without a reload",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "author": {
         "name": "Kaz Namba"
       },

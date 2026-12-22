@@ -25,8 +25,8 @@ Waking a local Claude Code session by comments is a recent feature, and the poin
 
 1. Skip a request whose status is done or failed, or which the shared content shows as last applied. Continue one left at received or working.
 2. Write the status as received before anything else. Without it, the page offers the viewer the request as text to copy.
-3. Do the work, writing the status as working if the work takes more than a moment.
-4. Write the changed shared content, with the request id as its last applied request, and the status as done, in one `db_write` call, whose ops commit together, so that both appear together. On failure, write the status as failed with a reason the viewer can act on.
+3. Do the work, reading that viewer's earlier questions and answers when a question follows one, and writing the status as working if the work takes more than a moment.
+4. Write the changed shared content, with the request id as its last applied request, and the status as done, in one `db_write` call, whose ops commit together, so that both appear together. The status answers every message the request carries, each under its id. On failure, write the status as failed with a reason the viewer can act on.
 
 When requests from several viewers or pages wait, write each one's received status before working on any, so that no viewer is offered the copy text while you work on another request.
 

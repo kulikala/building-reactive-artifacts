@@ -23,7 +23,7 @@ Levels 1 and 2 need the `db` and `user` capabilities, and level 1 also needs `co
 - **The viewer and the session never write the same request, choice or status document**, so that a viewer cannot mark their own request done and neither side overwrites the other. Where viewers also edit the shared content directly, every writer writes it with the database version it read, reads again on a mismatch, and raises the content's revision, so that a pasted list made from older content is detected.
 - **Only the session's status shows that a request was received.** The host accepting a comment does not. When no status arrives within the receipt wait after a request is sent (default in `references/page.md`), or no session can be reached, the page falls to level 2. It returns to level 1 if the status arrives later. A viewer who is not the owner starts at level 2, because only the owner's own comments wake the session, and the page tells them that their requests wait for the owner's session.
 - **At levels 2 and 3, nothing the viewer can do on the page is lost.** Every kind of request, comments on parts of the content included, is taken by the page itself, kept until an agent handles it, and copied in one text that an agent can carry out without seeing the page.
-- **Every action gets an immediate response on screen**, and the viewer can tell each state apart until the result arrives.
+- **Every action gets an immediate response on screen**, the viewer can tell each state apart until the result arrives, and notices the result wherever on the page they are.
 
 ## Settle with the user before building
 

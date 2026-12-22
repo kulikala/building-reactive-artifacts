@@ -7,7 +7,8 @@
 // - a comment on a paragraph: apply 'Replace "X" with "Y"' to that paragraph and reply
 // - pasted requests: read only the JSON block of the batch, carry out each request, and write the document with
 //   what was handled (and, when the page has a database, each request's status)
-// An edit that asks for anything but a replacement or a tone fails with that reason.
+// An edit that asks for anything but a replacement or a tone, and a question with no word of four letters or more, fail
+// with that reason.
 import { readFileSync } from 'node:fs'
 
 const { request: req, db } = JSON.parse(readFileSync(0, 'utf8'))
@@ -69,7 +70,7 @@ if (req.kind === 'comment') {
     let ver = st?.version ?? null
     const status = { ...(st?.data || {}) }
     const write = (state, extra = {}) => {
-      status[id] = { kind: entry.kind, state, at: now(), ...extra }
+      status[id] = { kind: entry.kind, text: entry.text, state, at: now(), ...extra }
       const keep = Object.entries(status).sort((a, b) => (a[1].at < b[1].at ? 1 : -1)).slice(0, KEEP)
       const op = { op: 'set', path: statusPath, data: Object.fromEntries(keep), ...(ver ? { ifVersion: ver } : {}) }
       ver = (ver || 0) + 1
@@ -79,7 +80,9 @@ if (req.kind === 'comment') {
     if (!reached) actions.push({ db_write: { ops: [write('received')] } }, { wait: 600 })
     if (reached !== 'working') actions.push({ db_write: { ops: [write('working')] } }, { wait: 1200 })
     const d = mainDoc()
-    if (entry.kind === 'question') {
+    if (entry.kind === 'question' && !/[a-z]{4,}/i.test(entry.text || '')) {
+      actions.push({ db_write: { ops: [write('failed', { result: 'the question names nothing to look for in the report' })] } })
+    } else if (entry.kind === 'question') {
       actions.push({ db_write: { ops: [write('done', { result: 'answered', answer: answer(d.data, entry.text || '') })] } })
     } else if (entry.text && !hasPairs(entry.text)) {
       actions.push({ db_write: { ops: [write('failed', { result: ONLY })] } })
