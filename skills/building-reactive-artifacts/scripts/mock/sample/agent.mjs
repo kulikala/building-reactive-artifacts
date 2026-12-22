@@ -13,10 +13,19 @@ import { readFileSync } from 'node:fs'
 
 const { request: req, db } = JSON.parse(readFileSync(0, 'utf8'))
 const out = actions => { process.stdout.write(JSON.stringify({ actions })); process.exit(0) }
+// paragraphs are stored keyed by id and handled here as a list in order
+const listed = doc => ({ ...doc, paragraphs: Object.entries(doc.paragraphs).map(([id, p]) => ({ id, ...p })).sort((a, b) => a.order - b.order) })
+const keyed = list => Object.fromEntries(list.map(({ id, ...p }) => [id, p]))
 const docOf = path => db?.find(d => d.path === path) || null
 // the shared content starts as the document in the page's own data, until the session first writes it
 const pageDoc = () => JSON.parse(readFileSync(new URL('page.html', import.meta.url), 'utf8').match(/<script type="application\/json" id="page-data">([\s\S]*?)<\/script>/)[1]).doc
-const mainDoc = () => docOf('doc/main') || { data: pageDoc(), version: null }
+const mainDoc = () => { const d = docOf('doc/main'); return { data: listed(d?.data || pageDoc()), version: d?.version ?? null } }
+// the write of the shared content: only the paragraphs that differ and the given fields, or all of it the first time
+function writeDoc (d, next, fields, version = d.version) {
+  if (!version) return { op: 'set', path: 'doc/main', data: { ...next, paragraphs: keyed(next.paragraphs), ...fields } }
+  const ids = changedIds(d.data, next)
+  return { op: 'merge', path: 'doc/main', ifVersion: version, data: { ...(ids.length ? { paragraphs: keyed(next.paragraphs.filter(p => ids.includes(p.id))) } : {}), ...fields } }
+}
 const now = () => new Date().toISOString()
 // status/<viewer> keeps the latest few requests only, so that the document stays small
 const KEEP = 5
@@ -90,27 +99,26 @@ if (req.kind === 'comment') {
       const { doc, n } = revise(d.data, entry.tone, entry.text)
       const result = n ? `changed ${n} paragraph${n > 1 ? 's' : ''}` : 'nothing matched, so the report is unchanged'
       actions.push({ db_write: { ops: [
-        { op: 'set', path: 'doc/main', ...(d.version ? { ifVersion: d.version } : {}), data: { ...doc, tone: entry.tone || doc.tone, rev: (d.data.rev || 0) + (n ? 1 : 0), lastAppliedRequestId: id } },
-        write('done', { result, changed: n > 0 })
+        writeDoc(d, doc, { ...(entry.tone ? { tone: entry.tone } : {}), rev: (d.data.rev || 0) + (n ? 1 : 0), lastAppliedRequestId: id }),
+        write('done', { result, ...(n ? { rev: (d.data.rev || 0) + 1 } : {}) })
       ] } })
     }
     actions.push({ reply_comment: { text: `Handled request ${id}.` } })
     out(actions)
   }
   const p = (req.anchor || '').match(/#(p-\d+)/)
-  const d = docOf('doc/main')
-  if (p && d) {
+  const d = mainDoc()
+  if (p && d.version) {
     const i = d.data.paragraphs.findIndex(x => x.id === p[1])
     const { doc, n } = revise({ ...d.data, paragraphs: [d.data.paragraphs[i]] }, 'keep', req.text)
     if (n) {
       const paragraphs = d.data.paragraphs.slice(); paragraphs[i] = doc.paragraphs[0]
       // mark the paragraph as being changed first: a comment reaches the session through the host, so the page
       // has no request of its own to show progress on
-      const { editing, ...rest } = d.data
       out([
         { db_write: { ops: [{ op: 'merge', path: 'doc/main', ifVersion: d.version, data: { editing: { [p[1]]: now() } } }] } },
         { wait: 1200 },
-        { db_write: { ops: [{ op: 'set', path: 'doc/main', ifVersion: d.version + 1, data: { ...rest, paragraphs, rev: (d.data.rev || 0) + 1 } }] } },
+        { db_write: { ops: [writeDoc(d, { ...d.data, paragraphs }, { editing: { [p[1]]: { __delete__: true } }, rev: (d.data.rev || 0) + 1 }, d.version + 1)] } },
         { reply_comment: { text: `Changed paragraph ${i + 1}.` } }
       ])
     }
@@ -124,10 +132,11 @@ if (req.kind === 'paste') {
   if (!m) out([{ error: { code: 'invalid', message: 'the pasted text has no machine-readable JSON block' } }])
   let r
   try { r = JSON.parse(m[1]) } catch { out([{ error: { code: 'invalid', message: 'the JSON block does not parse' } }]) }
-  if (r.kind !== 'batch' || !r.batchId || !Array.isArray(r.items) || !r.doc?.paragraphs?.length) out([{ error: { code: 'invalid', message: 'the JSON block is not a batch of requests with its document' } }])
+  if (r.kind !== 'batch' || !r.batchId || !Array.isArray(r.items) || !Object.keys(r.doc?.paragraphs || {}).length) out([{ error: { code: 'invalid', message: 'the JSON block is not a batch of requests with its document' } }])
   const cur = db ? docOf('doc/main') : null
   if (cur?.data?.lastAppliedRequestId === r.batchId) out([{ phase: 'already-applied' }])
-  let doc = structuredClone(cur?.data || r.doc)
+  const start = { data: listed(cur?.data || r.doc), version: cur?.version ?? null }
+  let doc = structuredClone(start.data)
   const handled = []
   const seen = (r.viewer && docOf('status/' + r.viewer)?.data) || {}
   for (const it of r.items) {
@@ -147,16 +156,16 @@ if (req.kind === 'paste') {
     doc = next
     handled.push({ ...h, result: ids.length ? `changed ${ids.length} paragraph${ids.length > 1 ? 's' : ''}` : 'nothing matched, so no paragraph changed', paragraphs: ids })
   }
-  const { editing, handled: _, ...rest } = doc
-  const base = { ...rest, rev: (doc.rev || 0) + 1, lastAppliedRequestId: r.batchId }
+  const fields = { ...(doc.tone ? { tone: doc.tone } : {}), rev: (doc.rev || 0) + 1, lastAppliedRequestId: r.batchId }
   const toDb = r.store === 'database' && r.viewer && db
   // with a database, what was done with each request goes to that viewer's status, which only they and the owner
   // read; the shared content gets the content alone. Without one, the rebuilt page carries it in its data.
-  const ops = [{ op: 'set', path: 'doc/main', ifVersion: 'latest', data: toDb ? base : { ...base, handled } }]
+  const { editing, ...rest } = doc
+  const ops = [toDb ? writeDoc(start, doc, fields) : { op: 'set', path: 'doc/main', ifVersion: 'latest', data: { ...rest, paragraphs: keyed(rest.paragraphs), ...fields, handled } }]
   if (toDb) {
     const st = docOf('status/' + r.viewer)
     const status = { ...(st?.data || {}) }
-    for (const { id, failed, ...h } of handled) status[id] = { ...h, state: failed ? 'failed' : 'done', list: r.batchId, at: now(), ...(failed ? { result: failed } : {}) }
+    for (const { id, failed, ...h } of handled) status[id] = { ...h, state: failed ? 'failed' : 'done', list: r.batchId, at: now(), ...(h.paragraphs?.length ? { rev: fields.rev } : {}), ...(failed ? { result: failed } : {}) }
     const keep = Object.entries(status).sort((a, b) => (a[1].at < b[1].at ? 1 : -1)).slice(0, Math.max(KEEP, handled.length))
     ops.push({ op: 'set', path: 'status/' + r.viewer, ifVersion: 'latest', data: Object.fromEntries(keep) })
   }

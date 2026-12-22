@@ -57,7 +57,7 @@ footer{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var
 </style>
 </head>
 <body>
-<script type="application/json" id="page-data">{"artifact":"sample-document-review","receiptWaitMs":90000,"connectWaitMs":10000,"doc":{"title":"Weekly report","rev":1,"lastAppliedRequestId":null,"paragraphs":[{"id":"p-1","text":"This week we checked the billing import. We didn't finish it in one pass, so the import ran three times."},{"id":"p-2","text":"On Monday the team received the list of differences and checked the causes. There is a list of 12 differences."},{"id":"p-3","text":"Next week we will check the remaining 4 and write the procedure down. It's due on Friday."}]}}</script>
+<script type="application/json" id="page-data">{"artifact":"sample-document-review","receiptWaitMs":90000,"connectWaitMs":10000,"doc":{"title":"Weekly report","rev":1,"lastAppliedRequestId":null,"paragraphs":{"p-1":{"order":1,"text":"This week we checked the billing import. We didn't finish it in one pass, so the import ran three times."},"p-2":{"order":2,"text":"On Monday the team received the list of differences and checked the causes. There is a list of 12 differences."},"p-3":{"order":3,"text":"Next week we will check the remaining 4 and write the procedure down. It's due on Friday."}}}}</script>
 <header data-uncommentable>
   <h1>Document review</h1>
   <span class="pill" id="conn">Connecting…</span>
@@ -142,9 +142,12 @@ footer{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var
 //   copied the same way; the agent rebuilds the page with the results in its page data.
 const $ = s => document.querySelector(s)
 const DATA = JSON.parse($('#page-data').textContent)
+// paragraphs are stored keyed by id, so that the session writes only the ones it changed; the page shows them in order
+const listed = doc => ({ ...doc, paragraphs: Object.entries(doc.paragraphs).map(([id, p]) => ({ id, ...p })).sort((a, b) => a.order - b.order) })
+const keyed = list => Object.fromEntries(list.map(({ id, ...p }) => [id, p]))
 const TONES = { keep: 'Keep as it is', formal: 'Formal: no contractions', casual: 'Casual: use contractions' }
 const KIND = { tone: 'Tone', edit: 'Edit', question: 'Question', comment: 'Message' }
-const S = { appliedTone: DATA.doc.tone || 'keep', mode: 'wait', store: '', why: '', late: false, db: null, cm: null, uid: '', canWrite: true, doc: DATA.doc, changed: new Map(), status: {}, reqDoc: {}, owner: false, thread: '', req: { edit: null, question: null }, timers: {}, unseen: new Set(), items: [], open: new Set(), noStore: false }
+const S = { appliedTone: DATA.doc.tone || 'keep', mode: 'wait', store: '', why: '', late: false, db: null, cm: null, uid: '', canWrite: true, doc: listed(DATA.doc), changed: new Map(), status: {}, reqDoc: {}, owner: false, thread: '', req: { edit: null, question: null }, timers: {}, unseen: new Set(), items: [], open: new Set(), noStore: false }
 const newId = (p = 'rq') => p + '-' + [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('')
 const FINAL = st => st === 'done' || st === 'failed'
 const setStatus = (el, text, kind = '', busy = false) => { el.textContent = text; el.className = 'status ' + kind; el.setAttribute('aria-busy', busy ? 'true' : 'false') }
@@ -293,15 +296,16 @@ function resume () {
     if (cur && !FINAL(S.status[cur.id]?.state)) continue
     const e = pendingItems().filter(x => x.kind === kind).pop()
     if (e) {
-      S.req[kind] = { ...e, phase: 'sent', rev: e.rev ?? (S.doc.rev || 0) }
+      S.req[kind] = { ...e, phase: 'sent' }
       if (!S.status[e.id]) waitForReceipt(kind, S.req[kind])
     } else if (!cur && kind === 'edit') {
       const last = Object.entries(S.status).filter(([, v]) => v?.kind === 'edit' && !v.list).sort((a, b) => (a[1].at < b[1].at ? 1 : -1))[0]
-      if (last?.[1].state === 'failed') S.req.edit = { id: last[0], kind, text: last[1].text || '', phase: 'sent', rev: S.doc.rev || 0 }
+      if (last?.[1].state === 'failed') S.req.edit = { id: last[0], kind, text: last[1].text || '', phase: 'sent' }
     }
   }
 }
-function onDoc (data) {
+function onDoc (stored) {
+  const data = listed(stored)
   const before = new Map(S.doc.paragraphs.map(p => [p.id, p.text]))
   const first = !S.docSeen
   S.doc = data; S.docSeen = true
@@ -348,7 +352,7 @@ function render (kind) {
   if (!r) setStatus(el, '')
   else {
     const st = S.status[r.id]
-    if (st?.state === 'done' && kind === 'edit' && S.doc.lastAppliedRequestId !== r.id && (S.doc.rev || 0) <= r.rev && st.changed !== false) setStatus(el, 'Done. Showing the changes…', 'wait', true)
+    if (st?.state === 'done' && kind === 'edit' && (S.doc.rev || 0) < (st.rev || 0)) setStatus(el, 'Done. Showing the changes…', 'wait', true)
     else if (st?.state === 'done') setStatus(el, 'Done: ' + (st.result || 'the report was updated'), 'ok')
     else if (st?.state === 'failed') setStatus(el, 'The session could not do it: ' + (st.result || 'no reason given'), 'ng')
     else if (st?.state === 'working') setStatus(el, 'The session is working on it', 'wait', true)
@@ -416,10 +420,10 @@ async function send (kind) {
   }
   const body = readField(kind)
   const id = newId()
-  const r = S.req[kind] = { id, kind, ...body, at: new Date().toISOString(), phase: 'saving', rev: S.doc.rev || 0 }
+  const r = S.req[kind] = { id, kind, ...body, at: new Date().toISOString(), phase: 'saving' }
   clearTimeout(S.timers[kind])
   renderAll()
-  const entry = { id, kind, ...body, at: r.at, rev: r.rev }
+  const entry = { id, kind, ...body, at: r.at }
   // the document keeps only unfinished requests, so that it stays small
   const keep = Object.fromEntries(pendingItems().map(e => [e.id, e]))
   try { await S.db.doc('requests/' + S.uid).set({ ...keep, [id]: entry }) } catch (e) { r.phase = 'saveFailed'; r.reason = e?.code || 'error'; return renderAll() }
@@ -533,11 +537,11 @@ function batchText () {
   const items = pendingItems().filter(e => !S.status[e.id])
   const batchId = S.batchId || (S.batchId = newId('rb'))
   const local = S.store === 'local'
-  const req = { artifact: DATA.artifact, kind: 'batch', batchId, store: local ? 'page data' : 'database', viewer: local ? undefined : S.uid, docRev: S.doc.rev, doc: { title: S.doc.title, rev: S.doc.rev, tone: S.appliedTone, paragraphs: S.doc.paragraphs }, items }
+  const req = { artifact: DATA.artifact, kind: 'batch', batchId, store: local ? 'page data' : 'database', viewer: local ? undefined : S.uid, docRev: S.doc.rev, doc: { title: S.doc.title, rev: S.doc.rev, tone: S.appliedTone, paragraphs: keyed(S.doc.paragraphs) }, items }
   const record = 'its id, kind, paragraph and text as given below, and "result" (what you did, with "paragraphs": the ids of the paragraphs you changed), "answer" for a question, or "failed" with the reason for one you could not do'
   const where = local
-    ? `Rebuild the page file of the artifact "${DATA.artifact}"${location.protocol.startsWith('http') ? ` (open at ${location.href})` : ''}. In its page data, the JSON in the script element with id page-data, write under "doc" the changed paragraphs, "tone" if it changed, "rev" raised by one, "lastAppliedRequestId": "${batchId}", and "handled": one entry per request, with ${record}. Then give the user the rebuilt page.`
-    : `Write the results to the database of the artifact "${DATA.artifact}". In doc/main write the changed paragraphs, "tone" if it changed, "rev" raised by one and "lastAppliedRequestId": "${batchId}", and nothing about the requests. In status/${S.uid} write one entry per request id, with "state" done or failed, "list": "${batchId}", ${record.replace('"failed" with the reason', 'for a failed one "result" with the reason')}.`
+    ? `Rebuild the page file of the artifact "${DATA.artifact}"${location.protocol.startsWith('http') ? ` (open at ${location.href})` : ''}. In its page data, the JSON in the script element with id page-data, write under "doc" the changed paragraphs (in "paragraphs", keyed by id), "tone" if it changed, "rev" raised by one, "lastAppliedRequestId": "${batchId}", and "handled": one entry per request, with ${record}. Then give the user the rebuilt page.`
+    : `Write the results to the database of the artifact "${DATA.artifact}". In doc/main merge only what changed: the changed paragraphs (in "paragraphs", keyed by id), "tone" if it changed, "rev" raised by one and "lastAppliedRequestId": "${batchId}", and nothing about the requests. In status/${S.uid} write one entry per request id, with "state" done or failed, "list": "${batchId}", ${record.replace('"failed" with the reason', 'for a failed one "result" with the reason')}, and the new "rev" for one that changed a paragraph.`
   // a question may follow an earlier answer, which the agent that gets the text may not know
   const earlier = items.some(e => e.kind === 'question') ? exchanges().filter(x => x.answer).reverse() : []
   const lines = [`Requests for the page "Document review" (artifact "${DATA.artifact}")`, `Copied at ${new Date().toLocaleString()}`, '---', '',
